@@ -77,7 +77,7 @@ exactly what a nonexistent ID returns.</sub>
   tenant's events form an HMAC-SHA256 hash chain keyed outside the database, and
   `manage.py verify_audit_chain` names any modified, deleted, reordered or forged row and a
   truncated tail. The table is partitioned by month; retention drops whole partitions and
-  leaves checkpoints so a retention cut is not mistaken for tampering. `stream_audit_log`
+  leaves signed checkpoints so a retention cut is not mistaken for tampering. `stream_audit_log`
   ships every event, in order and signed, to a SIEM over HTTP (Vector in compose)
   ([ADR 0006](docs/adr/0006-audit-log-integrity-retention-siem.md)).
 - **Production packaging.** Multi-stage, non-root Docker image running gunicorn with a
@@ -247,6 +247,7 @@ If you ran an earlier version of this stack, remove its volume first
 
 ```bash
 docker compose exec api python manage.py verify_audit_chain        # exit 1 on any tampering
+python manage.py verify_audit_chain --siem-export events.ndjson    # also against the SIEM's own copy
 docker compose run --rm migrate python manage.py audit_partitions --months-ahead 3   # monthly, as the owner
 docker compose run --rm migrate python manage.py audit_retention --keep-months 12 --dry-run
 docker compose --profile siem up -d --build --wait                  # Vector + the streaming worker

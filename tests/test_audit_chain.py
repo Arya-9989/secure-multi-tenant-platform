@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import http.server
+import importlib
 import io
 import itertools
 import json
@@ -19,9 +20,11 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
+from django.apps import apps as django_apps
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import DatabaseError, connection, connections
@@ -213,6 +216,114 @@ def test_a_truncated_tail_is_found_against_the_siem_cursor(world: World) -> None
     assert "truncated: the SIEM already received sequence 4, the table ends at 3" in output
 
 
+def siem_export(path: Path, events: list[AuditLog]) -> str:
+    """The SIEM's own copy: what ``stream_audit_log`` sent, one JSON object per line."""
+    path.write_text("".join(json.dumps(siem.as_event(e)) + "\n" for e in events), encoding="utf-8")
+    return str(path)
+
+
+def test_an_owner_who_also_rewinds_the_cursor_is_caught_by_the_siems_copy(
+    world: World, tmp_path: Path
+) -> None:
+    events = acme_events(world)
+    export = siem_export(tmp_path / "siem.ndjson", events)
+    cursor_row = AuditExportCursor.objects.create(chain=str(world.org_a.pk), last_seq=4)
+    with database_access() as cursor:
+        cursor.execute("DELETE FROM auditlogs_auditlog WHERE id = %s", [db_id(events[3].pk)])
+        cursor_row.last_seq = 3
+        cursor_row.save()
+        ok, output = verify("--organization", str(world.org_a.pk))
+        assert ok, "nothing inside the database can show this"
+        ok, output = verify("--organization", str(world.org_a.pk), "--siem-export", export)
+        assert not ok
+        assert "truncated: the SIEM already received sequence 4, the table ends at 3" in output
+
+        # New events reuse the number: the chain is whole again, but it is not the SIEM's.
+        record(AuditAction.LOGOUT, actor=world.member_a, organization=world.org_a)
+        assert verify("--organization", str(world.org_a.pk))[0]
+        ok, output = verify("--siem-export", export)
+    assert not ok
+    assert "rewritten: row 4 is not the event the SIEM received" in output
+
+
+def test_a_clean_log_matches_the_siems_copy(world: World, tmp_path: Path) -> None:
+    events = acme_events(world)
+    # Delivery is at-least-once, and the SIEM may be behind the table.
+    export = siem_export(tmp_path / "siem.ndjson", [*events[:3], events[2], world.audit_b])
+    ok, output = verify("--siem-export", export)
+    assert ok, output
+
+
+def test_a_chain_the_siem_knows_but_the_database_does_not_is_found(
+    world: World, tmp_path: Path
+) -> None:
+    export = tmp_path / "siem.ndjson"
+    gone = {"chain": str(uuid.uuid4()), "seq": 7, "hash": "a" * 64}
+    export.write_text(json.dumps(gone) + "\n", encoding="utf-8")
+    ok, output = verify("--siem-export", str(export))
+    assert not ok
+    assert f"[{gone['chain']}] truncated: the SIEM already received sequence 7" in output
+
+
+def test_two_versions_of_one_event_in_the_siem_are_found(world: World, tmp_path: Path) -> None:
+    sent = siem.as_event(world.audit_a)
+    export = tmp_path / "siem.ndjson"
+    lines = [sent, {**sent, "hash": "b" * 64}]
+    export.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    ok, output = verify("--siem-export", str(export))
+    assert not ok
+    assert "rewritten: the SIEM received two versions of row 1" in output
+
+
+@pytest.mark.parametrize("content", ["not json\n", '{"chain": "platform"}\n', "[]\n", ""])
+def test_an_unusable_siem_export_is_an_error_not_a_pass(
+    world: World, tmp_path: Path, content: str
+) -> None:
+    export = tmp_path / "siem.ndjson"
+    export.write_text(content, encoding="utf-8")
+    ok, output = verify("--siem-export", str(export))
+    assert not ok
+    assert "SIEM export" in output
+    assert not verify("--siem-export", str(tmp_path / "missing.ndjson"))[0]
+
+
+def test_a_forged_retention_checkpoint_does_not_hide_deleted_rows(world: World) -> None:
+    """The oldest rows deleted, and a checkpoint added to make it look like retention."""
+    events = acme_events(world)
+    with database_access() as cursor:
+        cursor.execute(
+            "DELETE FROM auditlogs_auditlog WHERE id IN (%s, %s)",
+            [db_id(events[0].pk), db_id(events[1].pk)],
+        )
+        AuditChainCheckpoint.objects.create(
+            organization=world.org_a,
+            chain_seq=2,
+            hash=events[1].hash,
+            last_created_at=events[1].created_at,
+            partition="auditlogs_auditlog_p202401",
+        )
+        ok, output = verify("--organization", str(world.org_a.pk))
+    assert not ok
+    assert "bad_checkpoint: the checkpoint at sequence 2 was not written by this application" in (
+        output
+    )
+    assert "gap: sequence 1-2 missing (deleted rows)" in output
+
+
+def test_the_upgrade_signs_the_checkpoints_that_already_exist(world: World) -> None:
+    migration = importlib.import_module("apps.auditlogs.migrations.0011_signed_checkpoints")
+    old = AuditChainCheckpoint.objects.create(
+        organization=world.org_a,
+        chain_seq=9,
+        hash="c" * 64,
+        last_created_at=timezone.now(),
+        partition="auditlogs_auditlog_p202401",
+    )
+    migration.sign_existing(django_apps, None)
+    old.refresh_from_db()
+    assert old.signature == chain.sign_checkpoint(world.org_a.pk, 9, "c" * 64)
+
+
 def test_a_duplicated_sequence_number_is_found() -> None:
     rows = [
         {**dict.fromkeys(chain.HASHED_FIELDS, ""), "id": "a", "chain_seq": 1, "hash": "x"},
@@ -368,6 +479,7 @@ def test_after_retention_a_chain_restarts_from_its_checkpoint(world: World) -> N
         hash="f" * 64,
         last_created_at=timezone.now(),
         partition="auditlogs_auditlog_p202401",
+        signature=chain.sign_checkpoint(None, 41, "f" * 64),
     )
     entry = record(AuditAction.LOGIN_FAILED, metadata={"email": "x@y.test"})
     assert (entry.chain_seq, entry.prev_hash) == (42, "f" * 64)

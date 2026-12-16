@@ -99,6 +99,13 @@ def compute_hash(values: Mapping[str, Any]) -> str:
     return hmac.new(_key(), payload.encode(), hashlib.sha256).hexdigest()
 
 
+def sign_checkpoint(organization_id: uuid.UUID | str | None, chain_seq: int, row_hash: str) -> str:
+    """Retention moves a chain's start to a checkpoint. Signed, so that nobody without the key
+    can delete a chain's oldest rows and add a checkpoint that explains their absence."""
+    payload = json.dumps(["checkpoint", chain_key(organization_id), chain_seq, row_hash])
+    return hmac.new(_key(), payload.encode(), hashlib.sha256).hexdigest()
+
+
 def lock_chain(organization_id: uuid.UUID | str | None) -> None:
     """Serialise appends to one chain until the surrounding transaction ends."""
     if connection.vendor != "postgresql":
@@ -114,7 +121,7 @@ def lock_chain(organization_id: uuid.UUID | str | None) -> None:
 @dataclass(frozen=True, slots=True)
 class Finding:
     chain: str
-    kind: str  # modified | gap | relinked | duplicate | truncated | bad_start
+    kind: str  # modified | gap | relinked | duplicate | truncated | rewritten | bad_checkpoint
     detail: str
     row_id: str | None = None
 
@@ -138,8 +145,15 @@ def verify_chain(
     start_seq: int = 0,
     start_hash: str = GENESIS,
     exported_seq: int = 0,
+    siem_hashes: Mapping[int, str] | None = None,
 ) -> ChainReport:
-    """Check one chain's rows, given in ``chain_seq`` order, from its starting point."""
+    """Check one chain's rows, given in ``chain_seq`` order, from its starting point.
+
+    ``siem_hashes`` is the SIEM's own copy, by sequence number: the only evidence here that
+    someone who can write to the whole database cannot change.
+    """
+    siem_hashes = siem_hashes or {}
+    exported_seq = max(exported_seq, *siem_hashes, 0)
     report = ChainReport(chain=chain, head_seq=start_seq)
     expected_seq, expected_prev = start_seq + 1, start_hash
     for row in rows:
@@ -162,6 +176,10 @@ def verify_chain(
         if not hmac.compare_digest(compute_hash(row), str(row["hash"])):
             report.findings.append(
                 Finding(chain, "modified", f"row {seq}'s content does not match its hash", row_id)
+            )
+        if siem_hashes.get(seq, row["hash"]) != row["hash"]:
+            report.findings.append(
+                Finding(chain, "rewritten", f"row {seq} is not the event the SIEM received", row_id)
             )
         expected_seq, expected_prev = seq + 1, str(row["hash"])
         report.head_seq = seq

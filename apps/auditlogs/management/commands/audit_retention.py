@@ -15,7 +15,7 @@ from typing import Any
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 from django.db import connection, transaction
 
-from apps.auditlogs import partitions
+from apps.auditlogs import chain, partitions
 from apps.auditlogs.models import AuditAction, AuditChainCheckpoint
 from apps.auditlogs.services import record
 from apps.common import rls
@@ -72,6 +72,7 @@ class Command(BaseCommand):
                         hash=digest,
                         last_created_at=created_at,
                         partition=partition.name,
+                        signature=chain.sign_checkpoint(organization_id, seq, digest),
                     )
             cursor.execute(f"ALTER TABLE {partitions.PARENT} DETACH PARTITION {partition.name}")
             cursor.execute(f"DROP TABLE {partition.name}")
