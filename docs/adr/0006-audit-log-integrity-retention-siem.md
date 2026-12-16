@@ -34,6 +34,12 @@ SIEM, not in a table only this application can query.
   **reordered or re-linked** row (`prev_hash` not the previous row's hash), a duplicated
   sequence number, and a chain whose head is behind what was already streamed to the SIEM
   (**truncated tail**). It exits non-zero on any finding.
+- What was streamed is read from a cursor in the same database, so an owner who deletes the
+  newest rows can rewind the cursor too, and nothing inside the database will show it.
+  `verify_audit_chain --siem-export FILE` (added December 2026) compares every event with the
+  SIEM's own copy: a missing tail, a missing chain, or a number reused for a **rewritten** event.
+  The file has to come from the SIEM, not from the host being checked, and has to cover every
+  day (Vector writes one file per day; concatenate them).
 
 ### Time-based partitioning and retention (PostgreSQL)
 
@@ -47,8 +53,13 @@ SIEM, not in a table only this application can query.
   that already has rows in the default partition, rather than move them silently.
 - `manage.py audit_retention --keep-months N` (as the owner) drops whole partitions older
   than the cutoff. First it records, for every chain with rows in them, a **checkpoint**: the
-  last sequence number and hash being dropped. Verification then starts each chain from its
-  latest checkpoint, so a retention cut is distinguishable from a deletion. The retention run
+  last sequence number and hash being dropped, signed with the chain key (since December 2026;
+  the migration signs the checkpoints that exist when it runs). Verification then starts each
+  chain from its latest validly signed checkpoint, so a retention cut is distinguishable from a
+  deletion, and a checkpoint added by hand to explain missing rows is itself a finding, never
+  the base for new events. Retention verifies each chain first and refuses to drop anything from
+  a partition if one fails, so it neither destroys the evidence nor signs over the damage. It
+  cannot see a tail deleted together with the cursor: run `--siem-export` before retention. The retention run
   is itself an audited, platform-level event. `--dry-run` reports what would go.
 
 ### Streaming to a SIEM
@@ -62,8 +73,8 @@ SIEM, not in a table only this application can query.
   (the lock is held to commit), a cursor never skips an event that commits later.
 - The SIEM's copy anchors the chain outside the database: an attacker who rewrites history
   and recomputes the chain (which already needs the HMAC key) is still contradicted by the
-  events and hashes the SIEM already holds, and a truncated tail is visible against the
-  cursors.
+  events and hashes the SIEM already holds (`--siem-export`). A truncated tail alone is
+  visible against the cursors.
 - Locally, Vector (`docker compose --profile siem`) receives the stream on an HTTP source
   and writes it to a file, standing in for Splunk, Elastic or Loki behind it.
 
@@ -72,7 +83,9 @@ SIEM, not in a table only this application can query.
 - Audit writes for one tenant are serialised. They are low-volume (sign-ins and admin
   actions) and the lock is held only until the surrounding transaction commits.
 - `AUDIT_CHAIN_KEY` must stay stable; rotating it requires a checkpoint and a new chain
-  generation, which is not built yet. The key is as sensitive as the signing key.
+  generation, which is not built yet. The key is as sensitive as the signing key. `migrate`
+  needs the same key as the API: migration 0011 signs the checkpoints that exist, and running it
+  again after a rollback signs any added in between.
 - Django's migration framework does not model partitioned tables; the conversion is a
   hand-written, reversible migration, and later schema changes to the audit table need the
   same care. SQLite (local development) keeps a plain table and has no retention command.

@@ -157,8 +157,8 @@ class AuditLog(models.Model):
 class AuditChainCheckpoint(models.Model):
     """Where a chain resumes after retention dropped its oldest rows (ADR 0006).
 
-    Append-only by convention: verification uses the latest checkpoint per chain,
-    so a retention cut is distinguishable from a deletion.
+    Append-only by convention: verification uses the latest checkpoint per chain
+    whose signature is valid, so a retention cut is distinguishable from a deletion.
     """
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -174,6 +174,9 @@ class AuditChainCheckpoint(models.Model):
     hash = models.CharField(max_length=64)
     last_created_at = models.DateTimeField()
     partition = models.CharField(max_length=63)
+    signature = models.CharField(
+        max_length=64, default="", editable=False, help_text="chain.sign_checkpoint()"
+    )
     created_at = models.DateTimeField(default=timezone.now, editable=False)
 
     objects = TenantQuerySet.as_manager()

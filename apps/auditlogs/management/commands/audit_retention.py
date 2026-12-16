@@ -5,7 +5,8 @@ Run as the schema owner (detaching and dropping a partition needs ownership):
 
 For every chain with rows in a partition about to go, a checkpoint records the
 last sequence number and hash dropped, so verification can tell a retention
-cut from a deletion. The run is itself an audited platform event.
+cut from a deletion. A chain that fails verification stops the run before anything
+in that partition is dropped. The run is itself an audited platform event.
 """
 
 from __future__ import annotations
@@ -15,9 +16,9 @@ from typing import Any
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 from django.db import connection, transaction
 
-from apps.auditlogs import partitions
+from apps.auditlogs import chain, partitions
 from apps.auditlogs.models import AuditAction, AuditChainCheckpoint
-from apps.auditlogs.services import record
+from apps.auditlogs.services import latest_checkpoint, record, verify_stored_chain
 from apps.common import rls
 
 CHAIN_ENDS = """
@@ -59,19 +60,24 @@ class Command(BaseCommand):
                 self.stdout.write(f"Would drop {partition.name}: {rows} event(s).")
                 return
             for organization_id, seq, digest, created_at in ends:
-                latest = (
-                    AuditChainCheckpoint.objects.filter(organization_id=organization_id)
-                    .order_by("-chain_seq")
-                    .values_list("chain_seq", flat=True)
-                    .first()
-                )
-                if latest is None or seq > latest:
+                # Dropping rows destroys evidence and signs the cut as legitimate, so a chain
+                # that does not verify is left alone.
+                report = verify_stored_chain(organization_id)
+                if report.findings:
+                    msg = (
+                        f"Nothing was dropped from {partition.name}: "
+                        f"{'; '.join(str(finding) for finding in report.findings)}"
+                    )
+                    raise CommandError(msg)
+                latest, _ = latest_checkpoint(organization_id)
+                if latest is None or seq > latest.chain_seq:
                     AuditChainCheckpoint.objects.create(
                         organization_id=organization_id,
                         chain_seq=seq,
                         hash=digest,
                         last_created_at=created_at,
                         partition=partition.name,
+                        signature=chain.sign_checkpoint(organization_id, seq, digest),
                     )
             cursor.execute(f"ALTER TABLE {partitions.PARENT} DETACH PARTITION {partition.name}")
             cursor.execute(f"DROP TABLE {partition.name}")
