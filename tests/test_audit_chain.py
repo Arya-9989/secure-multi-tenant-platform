@@ -248,9 +248,12 @@ def test_an_owner_who_also_rewinds_the_cursor_is_caught_by_the_siems_copy(
 
 def test_a_clean_log_matches_the_siems_copy(world: World, tmp_path: Path) -> None:
     events = acme_events(world)
-    # Delivery is at-least-once, and the SIEM may be behind the table.
-    export = siem_export(tmp_path / "siem.ndjson", [*events[:3], events[2], world.audit_b])
-    ok, output = verify("--siem-export", export)
+    # Delivery is at-least-once, the SIEM may be behind the table, and Vector adds fields.
+    sent = [*events[:3], events[2], world.audit_b]
+    lines = [{**siem.as_event(e), "source_type": "http_server", "path": "/audit"} for e in sent]
+    export = tmp_path / "siem.ndjson"
+    export.write_text("\ufeff" + "\n\n".join(map(json.dumps, lines)), encoding="utf-8")
+    ok, output = verify("--siem-export", str(export))
     assert ok, output
 
 
@@ -275,7 +278,16 @@ def test_two_versions_of_one_event_in_the_siem_are_found(world: World, tmp_path:
     assert "rewritten: the SIEM received two versions of row 1" in output
 
 
-@pytest.mark.parametrize("content", ["not json\n", '{"chain": "platform"}\n', "[]\n", ""])
+@pytest.mark.parametrize(
+    "content",
+    [
+        "not json\n",
+        '{"chain": "platform"}\n',
+        '{"chain": "x", "seq": 1.9, "hash": "a"}\n',
+        "[]\n",
+        "",
+    ],
+)
 def test_an_unusable_siem_export_is_an_error_not_a_pass(
     world: World, tmp_path: Path, content: str
 ) -> None:
@@ -308,6 +320,59 @@ def test_a_forged_retention_checkpoint_does_not_hide_deleted_rows(world: World) 
         output
     )
     assert "gap: sequence 1-2 missing (deleted rows)" in output
+
+
+def test_a_forged_checkpoint_is_never_the_base_for_new_events(world: World) -> None:
+    far = timezone.now() + timedelta(days=3650)
+    for seq in (41, 500):
+        AuditChainCheckpoint.objects.create(
+            organization=None,
+            chain_seq=seq,
+            hash="d" * 64,
+            last_created_at=timezone.now() if seq == 41 else far,
+            partition="auditlogs_auditlog_p202401",
+            signature=chain.sign_checkpoint(None, 41, "d" * 64),  # replayed onto 500
+        )
+    entry = record(AuditAction.LOGIN_FAILED, metadata={"email": "x@y.test"})
+    assert (entry.chain_seq, entry.prev_hash) == (42, "d" * 64), "the genuine one is used"
+    assert entry.created_at < far
+    ok, output = verify("--platform")
+    assert not ok
+    assert "bad_checkpoint: the checkpoint at sequence 500" in output
+
+
+@PG_ONLY
+def test_retention_refuses_to_drop_a_chain_that_does_not_verify(world: World) -> None:
+    """Otherwise it would sign the cut, and destroy the evidence of what was done."""
+    old = partitions.add_months(partitions.current_month(), -3)
+    name = partitions.partition_name(old)
+    with as_schema_owner():
+        partitions.ensure_partition(connection, old)
+        owner_delete("organization_id = %s", [db_id(world.org_a.pk)])
+        start = datetime(old.year, old.month, 5, tzinfo=UTC)
+        events = [record_at(world, start + timedelta(days=day)) for day in range(3)]
+        owner_delete("id = %s", [db_id(events[1].pk)])
+        with pytest.raises(CommandError, match=f"Nothing was dropped from {name}.*gap: sequence 2"):
+            call_command("audit_retention", "--keep-months", "2", stdout=io.StringIO())
+        assert AuditLog.objects.filter(pk=events[0].pk).exists()
+        assert not AuditChainCheckpoint.objects.filter(organization=world.org_a).exists()
+
+
+@PG_ONLY
+def test_the_upgrade_signs_checkpoints_under_forced_row_level_security(world: World) -> None:
+    migration = importlib.import_module("apps.auditlogs.migrations.0011_signed_checkpoints")
+    with as_schema_owner():
+        for organization in (None, world.org_a):
+            AuditChainCheckpoint.objects.create(
+                organization=organization,
+                chain_seq=9,
+                hash="c" * 64,
+                last_created_at=timezone.now(),
+                partition="auditlogs_auditlog_p202401",
+            )
+        migration.sign_existing(django_apps, None)
+        unsigned = AuditChainCheckpoint.objects.filter(signature="")
+        assert not unsigned.exists()
 
 
 def test_the_upgrade_signs_the_checkpoints_that_already_exist(world: World) -> None:

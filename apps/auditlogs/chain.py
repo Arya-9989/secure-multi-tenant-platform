@@ -100,8 +100,8 @@ def compute_hash(values: Mapping[str, Any]) -> str:
 
 
 def sign_checkpoint(organization_id: uuid.UUID | str | None, chain_seq: int, row_hash: str) -> str:
-    """Retention moves a chain's start to a checkpoint. Signed, so that nobody without the key
-    can delete a chain's oldest rows and add a checkpoint that explains their absence."""
+    """Proof that this application wrote a retention checkpoint, so that nobody without the key
+    can delete a chain's oldest rows and add one by hand to explain their absence."""
     payload = json.dumps(["checkpoint", chain_key(organization_id), chain_seq, row_hash])
     return hmac.new(_key(), payload.encode(), hashlib.sha256).hexdigest()
 

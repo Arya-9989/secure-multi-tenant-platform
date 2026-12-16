@@ -1,6 +1,6 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/hero-dark.svg">
-  <img alt="Secure Multi-Tenant Platform. Every tenant, sealed: Alice from Acme asks for a Globex user and gets 404, the same as a random ID. Fail-closed tenant isolation for Django REST Framework, proven by 663 tests." src="docs/hero-light.svg" width="100%">
+  <img alt="Secure Multi-Tenant Platform. Every tenant, sealed: Alice from Acme asks for a Globex user and gets 404, the same as a random ID. Fail-closed tenant isolation for Django REST Framework, proven by 678 tests." src="docs/hero-light.svg" width="100%">
 </picture>
 
 # Secure Multi-Tenant Platform
@@ -626,9 +626,9 @@ CREATE DATABASE app OWNER app_owner;
 (Connecting as a superuser also works: the suite creates `app_runtime` itself. The owner's
 `FORCE` test is then skipped, because superusers bypass RLS.)
 
-The suite has 663 tests and 97% branch coverage (the gate is 90%). It runs against
-PostgreSQL in CI; on SQLite, 594 pass and the 67 that need PostgreSQL (row-level security,
-partitions, concurrency) are skipped.
+The suite has 678 tests and 97% branch coverage (the gate is 90%). It runs against
+PostgreSQL in CI; on SQLite, the tests that need PostgreSQL (row-level security, partitions,
+concurrency) are skipped.
 
 | File | Focus |
 |---|---|
@@ -646,7 +646,7 @@ partitions, concurrency) are skipped.
 | `test_tasks.py` | The task queue: enqueue commits or rolls back with the change, deduplication per scope, tasks run in their tenant's scope, retries with backoff until a final failure, permanent errors, leases taken over from a dead worker, priority and deferral, 4 workers racing with `SKIP LOCKED`; the invitation email: queued with the invitation, token encrypted, delivered once, skipped when revoked, retried and finally marked failed, resent with a new link that kills the old one |
 | `test_invitations.py` | Lifecycle, expiry, revocation, single use, weak passwords, sign-up races, enumeration resistance |
 | `test_audit_log.py` | Immutability (ORM, bulk inserts and upserts, PostgreSQL trigger), context capture, filters, cursor pagination |
-| `test_audit_chain.py` | Hash chains: per-tenant sequences and links, stable hashes through the JSON column, monotonic time, verification that finds modified, deleted, reordered and forged rows (even rehashed with a guessed key) and a truncated tail, 10 concurrent writers; monthly partitions and the runtime role's lack of access to them; retention with checkpoints and `--dry-run`; SIEM streaming that is signed, ordered, resumable and retried with backoff |
+| `test_audit_chain.py` | Hash chains: per-tenant sequences and links, stable hashes through the JSON column, monotonic time, verification that finds modified, deleted, reordered and forged rows (even rehashed with a guessed key), a truncated tail, forged retention checkpoints, and anything that differs from the SIEM's own copy, 10 concurrent writers; monthly partitions and the runtime role's lack of access to them; retention with signed checkpoints and `--dry-run`, refused for a chain that does not verify; SIEM streaming that is signed, ordered, resumable and retried with backoff |
 | `test_tracing.py` | Server spans named by route template with `request.id` and `tenant.id`, incoming `traceparent` continued, errors marked, database spans without parameters, a request trace continued by the task worker, log lines joined to traces, no personal data on any span, and tracing as a no-op until an exporter is configured |
 | `test_admin.py` | The Django admin: throttled and audited sign-in, sessions that end with logout-all and password changes, stored tokens never shown, no un-revoking, audited tenant changes, every page under the strict CSP, fonts that swap in without moving the layout |
 | `test_users_and_organizations.py` | Role changes, soft deactivation, slugs, uniqueness, DB check constraints |

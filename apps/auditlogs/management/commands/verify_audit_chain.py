@@ -12,17 +12,15 @@ the SIEM's own copy instead, which they cannot reach.
 
 from __future__ import annotations
 
-import hmac
 import json
 import uuid
 from collections import defaultdict
-from collections.abc import Mapping
 from typing import Any
 
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 
 from apps.auditlogs import chain
-from apps.auditlogs.models import AuditChainCheckpoint, AuditExportCursor, AuditLog
+from apps.auditlogs.services import verify_stored_chain
 from apps.common import rls
 from apps.organizations.models import Organization
 
@@ -36,13 +34,15 @@ def read_siem_export(path: str) -> tuple[dict[str, dict[int, str]], list[chain.F
     hashes: defaultdict[str, dict[int, str]] = defaultdict(dict)
     findings: list[chain.Finding] = []
     try:
-        with open(path, encoding="utf-8") as lines:
+        with open(path, encoding="utf-8-sig") as lines:
             for number, line in enumerate(lines, start=1):
                 if not line.strip():
                     continue
                 try:
                     event = json.loads(line)
-                    key, seq, digest = str(event["chain"]), int(event["seq"]), str(event["hash"])
+                    key, seq, digest = str(event["chain"]), event["seq"], str(event["hash"])
+                    if type(seq) is not int:
+                        raise TypeError(seq)
                 except (ValueError, KeyError, TypeError) as exc:
                     msg = f"The SIEM export is not usable: line {number} is not an audit event."
                     raise CommandError(msg) from exc
@@ -104,7 +104,7 @@ class Command(BaseCommand):
                     findings += 1
                     self.stdout.write(f"SIEM export: {finding}")
             for organization_id in chains:
-                report = self._verify(
+                report = verify_stored_chain(
                     organization_id, siem.get(chain.chain_key(organization_id), {})
                 )
                 findings += len(report.findings)
@@ -121,42 +121,3 @@ class Command(BaseCommand):
             msg = f"The audit log failed verification: {findings} problem(s)."
             raise CommandError(msg)
         self.stdout.write(self.style.SUCCESS("Every audit chain verified."))
-
-    def _verify(
-        self, organization_id: str | None, siem_hashes: Mapping[int, str]
-    ) -> chain.ChainReport:
-        key = chain.chain_key(organization_id)
-        tenant: dict[str, Any] = (
-            {"organization_id": organization_id} if organization_id else {"organization": None}
-        )
-        checkpoint, forged = None, []
-        for candidate in AuditChainCheckpoint.objects.filter(**tenant).order_by("-chain_seq"):
-            expected = chain.sign_checkpoint(organization_id, candidate.chain_seq, candidate.hash)
-            if hmac.compare_digest(expected.encode(), candidate.signature.encode()):
-                checkpoint = candidate
-                break
-            forged.append(
-                chain.Finding(
-                    key,
-                    "bad_checkpoint",
-                    f"the checkpoint at sequence {candidate.chain_seq} was not written by this "
-                    "application",
-                )
-            )
-        cursor = AuditExportCursor.objects.filter(chain=key).first()
-        rows = (
-            AuditLog.objects.filter(**tenant)
-            .order_by("chain_seq", "created_at")
-            .values(*chain.HASHED_FIELDS, "hash")
-            .iterator(chunk_size=2000)
-        )
-        report = chain.verify_chain(
-            key,
-            rows,
-            start_seq=checkpoint.chain_seq if checkpoint else 0,
-            start_hash=checkpoint.hash if checkpoint else chain.GENESIS,
-            exported_seq=cursor.last_seq if cursor else 0,
-            siem_hashes=siem_hashes,
-        )
-        report.findings[:0] = forged
-        return report

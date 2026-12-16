@@ -76,7 +76,7 @@ TEST_SUITE: Final[tuple[SuiteFile, ...]] = (
     ),
     SuiteFile(
         "test_audit_chain.py",
-        23,
+        37,
         "Hash chains catch edits, deletions and reorders; partitions, retention, SIEM",
     ),
     SuiteFile(

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hmac
 import logging
+from collections.abc import Mapping
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -9,7 +11,12 @@ from django.db.models import Model
 from django.utils import timezone
 
 from apps.auditlogs import chain
-from apps.auditlogs.models import AuditAction, AuditChainCheckpoint, AuditLog
+from apps.auditlogs.models import (
+    AuditAction,
+    AuditChainCheckpoint,
+    AuditExportCursor,
+    AuditLog,
+)
 from apps.common.context import get_request_context
 
 if TYPE_CHECKING:
@@ -79,10 +86,57 @@ def _chain_head(organization_id: Any) -> tuple[int, str, datetime | None]:
     )
     if head is not None:
         return head
-    checkpoint = (
-        AuditChainCheckpoint.objects.filter(organization_id=organization_id)
-        .order_by("-chain_seq")
-        .values_list("chain_seq", "hash", "last_created_at")
-        .first()
+    checkpoint, _ = latest_checkpoint(organization_id)
+    if checkpoint is None:
+        return (0, chain.GENESIS, None)
+    return (checkpoint.chain_seq, checkpoint.hash, checkpoint.last_created_at)
+
+
+def latest_checkpoint(
+    organization_id: Any,
+) -> tuple[AuditChainCheckpoint | None, list[AuditChainCheckpoint]]:
+    """A chain's newest validly signed checkpoint, and any newer ones that are forged.
+
+    The one place that decides which checkpoint counts: appending, verification and
+    retention must all ignore a forged one.
+    """
+    forged: list[AuditChainCheckpoint] = []
+    rows = AuditChainCheckpoint.objects.filter(organization_id=organization_id)
+    for row in rows.order_by("-chain_seq"):
+        expected = chain.sign_checkpoint(organization_id, row.chain_seq, row.hash)
+        if hmac.compare_digest(expected.encode(), row.signature.encode()):
+            return row, forged
+        forged.append(row)
+    return None, forged
+
+
+def verify_stored_chain(
+    organization_id: Any, siem_hashes: Mapping[int, str] | None = None
+) -> chain.ChainReport:
+    """Check one chain as it is in the database (and against the SIEM's copy, if given)."""
+    key = chain.chain_key(organization_id)
+    checkpoint, forged = latest_checkpoint(organization_id)
+    cursor = AuditExportCursor.objects.filter(chain=key).first()
+    rows = (
+        AuditLog.objects.filter(organization_id=organization_id)
+        .order_by("chain_seq", "created_at")
+        .values(*chain.HASHED_FIELDS, "hash")
+        .iterator(chunk_size=2000)
     )
-    return checkpoint if checkpoint is not None else (0, chain.GENESIS, None)
+    report = chain.verify_chain(
+        key,
+        rows,
+        start_seq=checkpoint.chain_seq if checkpoint else 0,
+        start_hash=checkpoint.hash if checkpoint else chain.GENESIS,
+        exported_seq=cursor.last_seq if cursor else 0,
+        siem_hashes=siem_hashes,
+    )
+    report.findings[:0] = [
+        chain.Finding(
+            key,
+            "bad_checkpoint",
+            f"the checkpoint at sequence {row.chain_seq} was not written by this application",
+        )
+        for row in forged
+    ]
+    return report
