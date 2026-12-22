@@ -180,6 +180,8 @@ jobs:
           set -euo pipefail
           docker compose --profile siem up -d --wait vector audit-shipper
           docker compose --profile siem run --rm audit-shipper python manage.py stream_audit_log --once
+          # Nothing left to ship: the heartbeat's empty batch must be accepted too.
+          docker compose --profile siem run --rm audit-shipper python manage.py stream_audit_log --once --heartbeat /tmp/idle
           docker compose --profile siem exec -T vector sh -c 'cat /var/lib/vector/audit/*.ndjson' > siem.ndjson
           grep -q '"action":"auth.login_succeeded"' siem.ndjson
           grep -q '"hash":"' siem.ndjson

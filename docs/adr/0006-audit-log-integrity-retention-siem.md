@@ -71,6 +71,9 @@ SIEM, not in a table only this application can query.
   at-least-once, in order, and resumes exactly where it stopped; every event carries its
   `id` and `hash` for deduplication. Since commits within a chain happen in sequence order
   (the lock is held to commit), a cursor never skips an event that commits later.
+- With `--heartbeat FILE` the file is touched only after a delivery the SIEM accepted. When there
+  is nothing to ship, that delivery is an empty signed batch (`X-Audit-Batch: heartbeat`), so an
+  idle shipper still turns unhealthy when the SIEM is down.
 - The SIEM's copy anchors the chain outside the database: an attacker who rewrites history
   and recomputes the chain (which already needs the HMAC key) is still contradicted by the
   events and hashes the SIEM already holds (`--siem-export`). A truncated tail alone is
