@@ -73,7 +73,8 @@ SIEM, not in a table only this application can query.
   (the lock is held to commit), a cursor never skips an event that commits later.
 - With `--heartbeat FILE` the file is touched only after a delivery the SIEM accepted. When there
   is nothing to ship, that delivery is an empty signed batch (`X-Audit-Batch: heartbeat`), so an
-  idle shipper still turns unhealthy when the SIEM is down.
+  idle shipper still turns unhealthy when the SIEM is down. The receiver has to answer 2xx to an
+  empty batch; one that rejects it makes an idle shipper read as unhealthy.
 - The SIEM's copy anchors the chain outside the database: an attacker who rewrites history
   and recomputes the chain (which already needs the HMAC key) is still contradicted by the
   events and hashes the SIEM already holds (`--siem-export`). A truncated tail alone is
