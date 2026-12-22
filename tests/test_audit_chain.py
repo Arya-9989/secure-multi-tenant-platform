@@ -674,6 +674,20 @@ def test_the_heartbeat_is_touched_only_when_the_siem_accepts(
     call_command("stream_audit_log", "--once", "--heartbeat", str(heartbeat), stdout=io.StringIO())
     assert heartbeat.exists()
 
+    # Nothing left to ship: the SIEM is still asked, with an empty signed batch.
+    heartbeat.unlink()
+    siem_server.failures_left = 99
+    with pytest.raises(CommandError):
+        call_command(
+            "stream_audit_log", "--once", "--heartbeat", str(heartbeat), stdout=io.StringIO()
+        )
+    assert not heartbeat.exists(), "an idle shipper must not read as healthy while the SIEM is down"
+    siem_server.failures_left = 0
+    call_command("stream_audit_log", "--once", "--heartbeat", str(heartbeat), stdout=io.StringIO())
+    assert heartbeat.exists()
+    assert siem_server.received[-1]["body"] == b""
+    assert siem_server.received[-1]["signature"] == siem.sign(b"")
+
 
 def test_streaming_needs_a_destination(world: World) -> None:
     with pytest.raises(CommandError, match="AUDIT_SIEM_URL"):

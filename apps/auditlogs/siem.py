@@ -97,6 +97,11 @@ def post(body: bytes, *, batch: str, sleep: Callable[[float], object] | None = N
     raise SiemDeliveryError(msg)
 
 
+def probe(*, sleep: Callable[[float], object] | None = None) -> None:
+    """Deliver an empty signed batch, so an idle shipper still learns when the SIEM is down."""
+    post(b"", batch="heartbeat", sleep=sleep)
+
+
 @dataclass(frozen=True, slots=True)
 class ShipResult:
     events: int

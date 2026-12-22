@@ -588,7 +588,7 @@ of them explicitly.
 | `WEBAUTHN_RP_ID` / `WEBAUTHN_RP_NAME` / `WEBAUTHN_ORIGINS` | `localhost` / platform name / `http://localhost:8000` | WebAuthn relying party: your registrable domain and the exact origins your pages run on |
 | `SSO_CALLBACK_URL` / `FRONTEND_SSO_URL` | `http://localhost:8000/api/v1/auth/sso/callback/` / `http://localhost:3000/sso/complete` | The redirect URI to register with IdPs; the page that receives the one-time code |
 | `AUDIT_CHAIN_KEY` | *(derived from `DJANGO_SECRET_KEY`)* | HMAC key of the audit hash chains. Set it explicitly, keep it secret and stable: rotating it breaks verification of older events |
-| `AUDIT_SIEM_URL` / `AUDIT_SIEM_SECRET` | *(unset)* | Where `stream_audit_log` sends NDJSON batches, and the HMAC key of their `X-Audit-Signature` header |
+| `AUDIT_SIEM_URL` / `AUDIT_SIEM_SECRET` | *(unset)* | Where `stream_audit_log` sends NDJSON batches, and the HMAC key of their `X-Audit-Signature` header. With `--heartbeat`, the receiver must also answer 2xx to an empty batch |
 | `AUDIT_SIEM_BATCH_SIZE` / `AUDIT_SIEM_TIMEOUT_SECONDS` / `AUDIT_SIEM_MAX_ATTEMPTS` | `500` / `5` / `5` | Batch size, per-request timeout, attempts (exponential backoff with jitter) |
 | `SSO_HTTP_TIMEOUT_SECONDS` / `SSO_ALLOW_HTTP` | `5` / `False` | Timeout for calls to IdPs; plain-HTTP IdPs (only for a local Keycloak) |
 | `THROTTLE_AUTH` / `THROTTLE_ANON` / `THROTTLE_USER` | `10/min` / `60/min` / `600/min` | Rate limits |

@@ -34,10 +34,13 @@ class Command(BaseCommand):
         if not options["once"]:
             for signum in (signal.SIGTERM, signal.SIGINT):
                 signal.signal(signum, lambda *_: stop.set())
+        # A shutdown signal cuts a retry pause short (in --once mode, plain sleep).
+        sleep = None if options["once"] else stop.wait
         while True:
             try:
-                # A shutdown signal cuts a retry pause short (in --once mode, plain sleep).
-                result = siem.ship_once(sleep=None if options["once"] else stop.wait)
+                result = siem.ship_once(sleep=sleep)
+                if options["heartbeat"] and not result.events:
+                    siem.probe(sleep=sleep)
             except siem.SiemDeliveryError as exc:
                 if options["once"]:
                     raise CommandError(str(exc)) from exc
